@@ -1,0 +1,112 @@
+name: Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+env:
+  GODOT_VERSION: "4.3"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate project (works with extracted files OR an uploaded FactoryVerseMobile.zip)
+        run: |
+          if [ -f project.godot ]; then
+            echo "PROJECT_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          elif [ -f FactoryVerseMobile.zip ]; then
+            mkdir -p _proj
+            unzip -q -o FactoryVerseMobile.zip -d _proj
+            PD=$(dirname "$(find _proj -name project.godot | head -n 1)")
+            echo "PROJECT_DIR=$GITHUB_WORKSPACE/$PD" >> "$GITHUB_ENV"
+          else
+            echo "::error::project.godot not found. Upload the project files or FactoryVerseMobile.zip to the repository root."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK components
+        run: |
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          SDKM="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platform-tools" "build-tools;34.0.0" "platforms;android-34" "cmdline-tools;latest" "ndk;23.2.8568313"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Install Godot and export templates
+        run: |
+          mkdir -p "$HOME/godot" && cd "$HOME/godot"
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -fsSL -o godot.zip "$BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -fsSL -o templates.tpz "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q godot.zip
+          mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" godot
+          chmod +x godot
+          TPL="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$TPL" tpl
+          unzip -q templates.tpz -d tpl
+          mv tpl/templates/* "$TPL/"
+          echo "$HOME/godot" >> "$GITHUB_PATH"
+
+      - name: Create debug keystore and Godot editor settings
+        run: |
+          keytool -genkeypair -v -keystore "$HOME/debug.keystore" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOS
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          export/android/shutdown_adb_on_exit = true
+          EOS
+          cp "$HOME/.config/godot/editor_settings-4.tres" "$HOME/.config/godot/editor_settings-4.3.tres"
+
+      - name: Import project assets
+        run: |
+          cd "$PROJECT_DIR"
+          godot --headless --path . --import > import.log 2>&1 || true
+          godot --headless --path . --import >> import.log 2>&1 || true
+          cat import.log
+
+      - name: Validate project (script errors and logic tests)
+        run: |
+          cd "$PROJECT_DIR"
+          if grep -E "SCRIPT ERROR|Parse Error" import.log; then
+            echo "::error::GDScript errors found (see log above)"
+            exit 1
+          fi
+          godot --headless --path . --script res://tests/run_tests.gd > test.log 2>&1 || true
+          cat test.log
+          grep -q "ALL TESTS PASSED" test.log || { echo "::error::Automated tests failed"; exit 1; }
+
+      - name: Export debug APK
+        run: |
+          cd "$PROJECT_DIR"
+          mkdir -p build
+          godot --headless --path . --export-debug "Android" build/FactoryVerse-debug.apk 2>&1 | tee export.log
+          test -s build/FactoryVerse-debug.apk || { echo "::error::APK export failed (see export log above)"; exit 1; }
+          ls -lh build/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FactoryVerse-debug-apk
+          path: ${{ env.PROJECT_DIR }}/build/FactoryVerse-debug.apk
+          if-no-files-found: error
