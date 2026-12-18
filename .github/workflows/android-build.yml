@@ -96,6 +96,20 @@ jobs:
           cat test.log
           grep -q "ALL TESTS PASSED" test.log || { echo "::error::Automated tests failed"; exit 1; }
 
+      - name: Smoke test (run the game headless, build level, use every interactable)
+        run: |
+          cd "$PROJECT_DIR"
+          timeout 120 godot --headless --path . -- --smoke > smoke.log 2>&1 || true
+          cat smoke.log
+          if grep -E "Parse Error|Failed to load script|Compilation failed" smoke.log; then
+            echo "::error::Script compile errors (see log above)"
+            exit 1
+          fi
+          if grep -E "SCRIPT ERROR" smoke.log; then
+            echo "::warning::Runtime script errors were logged (see log above)"
+          fi
+          grep -q "SMOKE OK" smoke.log || { echo "::error::Smoke test did not finish (see log above)"; exit 1; }
+
       - name: Export debug APK
         run: |
           cd "$PROJECT_DIR"
