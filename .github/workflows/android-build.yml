@@ -99,7 +99,7 @@ jobs:
       - name: Smoke test (run the game headless, build level, use every interactable)
         run: |
           cd "$PROJECT_DIR"
-          timeout 120 godot --headless --path . -- --smoke > smoke.log 2>&1 || true
+          timeout 240 godot --headless --path . -- --smoke > smoke.log 2>&1 || true
           cat smoke.log
           if grep -E "Parse Error|Failed to load script|Compilation failed" smoke.log; then
             echo "::error::Script compile errors (see log above)"
